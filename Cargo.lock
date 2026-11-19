@@ -5051,6 +5051,7 @@ dependencies = [
  "chrono",
  "minisign-verify",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "tdlib-rs",

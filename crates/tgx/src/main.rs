@@ -1,6 +1,7 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appearance;
 mod core;
 mod model;
 mod phone;
@@ -8,13 +9,16 @@ mod updater;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::mpsc;
 
+use crate::appearance::{ACCENTS, Mode, PRESETS, Settings};
 use crate::core::{Cmd, Config, UiMsg};
 
 slint::include_modules!();
@@ -26,14 +30,21 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_chats(ModelRc::from(chats.clone()));
     app.set_messages(ModelRc::from(messages.clone()));
 
+    app.set_version(env!("CARGO_PKG_VERSION").into());
+
     let (tx, rx) = mpsc::unbounded_channel::<Cmd>();
+    let mut settings_file = None;
     match config() {
-        Ok(cfg) => start_core(&app, cfg, rx),
+        Ok(cfg) => {
+            settings_file = Some(appearance::settings_path(&cfg.data_dir));
+            start_core(&app, cfg, rx);
+        }
         Err(e) => {
             app.set_fatal_error(e.into());
             app.set_screen("fatal".into());
         }
     }
+    let auto_update = wire_appearance(&app, settings_file);
 
     {
         let tx = tx.clone();
@@ -80,6 +91,27 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    {
+        let tx = tx.clone();
+        app.on_log_out(move || {
+            let _ = tx.send(Cmd::LogOut);
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_search_chats(move |q| {
+            if let Some(app) = weak.upgrade() {
+                show_chats(&app, &q);
+            }
+        });
+    }
+    // Only the project page is opened; the UI never passes other links here.
+    app.on_open_url(|url| {
+        if url.starts_with("https://github.com/denfry/tgx") {
+            let _ = std::process::Command::new("explorer").arg(url.as_str()).spawn();
+        }
+    });
+
     app.on_restart_for_update(|| {
         if let Err(e) = updater::restart() {
             eprintln!("restart after update: {e}");
@@ -87,7 +119,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let _ = slint::quit_event_loop();
     });
-    start_updater(&app);
+    start_updater(&app, auto_update);
 
     app.run()?;
 
@@ -160,7 +192,7 @@ const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Checks GitHub Releases in the background and installs a newer signed
 /// release; the user restarts from the status bar. Release builds only;
 /// `TGX_NO_UPDATE=1` turns it off.
-fn start_updater(app: &AppWindow) {
+fn start_updater(app: &AppWindow, enabled: Arc<AtomicBool>) {
     if cfg!(debug_assertions) || std::env::var_os("TGX_NO_UPDATE").is_some() {
         return;
     }
@@ -176,6 +208,11 @@ fn start_updater(app: &AppWindow) {
         .spawn(move || {
             std::thread::sleep(UPDATE_FIRST_CHECK);
             loop {
+                // Turning updates off in Settings takes effect at the next check.
+                if !enabled.load(Ordering::Relaxed) {
+                    std::thread::sleep(UPDATE_EVERY);
+                    continue;
+                }
                 match updater::check() {
                     Ok(Some(a)) => {
                         note(format!("загрузка обновления {}…", a.version));
@@ -312,6 +349,143 @@ fn wire_phone(app: &AppWindow) {
     }
 }
 
+thread_local! {
+    /// Every chat row from the core; the visible list is this, filtered by the
+    /// search field.
+    static ALL_CHATS: RefCell<Vec<ChatRow>> = const { RefCell::new(Vec::new()) };
+}
+
+fn show_chats(app: &AppWindow, query: &str) {
+    let q = query.trim().to_lowercase();
+    let rows: Vec<ChatRow> = ALL_CHATS.with_borrow(|all| {
+        all.iter()
+            .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
+            .cloned()
+            .collect()
+    });
+    set_rows(&app.get_chats(), rows);
+}
+
+fn rgb(c: u32) -> slint::Color {
+    slint::Color::from_argb_encoded(0xff00_0000 | c)
+}
+
+/// Appearance: loads settings.json, keeps the `Prefs` global in sync with it,
+/// writes the resolved theme tokens, and saves on every change. Returns the
+/// auto-update switch shared with the updater thread.
+fn wire_appearance(app: &AppWindow, file: Option<PathBuf>) -> Arc<AtomicBool> {
+    let settings = file.as_deref().map(Settings::load).unwrap_or_default();
+    let auto_update = Arc::new(AtomicBool::new(settings.auto_update));
+    let prefs = app.global::<Prefs>();
+
+    let cards = |dark: bool| -> ModelRc<PresetCard> {
+        let v: Vec<PresetCard> = PRESETS
+            .iter()
+            .filter(|p| p.dark == dark)
+            .map(|p| PresetCard {
+                key: p.key.into(),
+                name: p.name.into(),
+                wall: rgb(p.wall[1]),
+                inb: rgb(p.in_bubble),
+                outb: rgb(p.out_bubble),
+                accent: rgb(p.accent),
+            })
+            .collect();
+        ModelRc::new(VecModel::from(v))
+    };
+    prefs.set_light_presets(cards(false));
+    prefs.set_dark_presets(cards(true));
+
+    prefs.set_mode(settings.mode.index());
+    prefs.set_light_preset(settings.light_preset.as_str().into());
+    prefs.set_dark_preset(settings.dark_preset.as_str().into());
+    prefs.set_accent(settings.accent as i32);
+    prefs.set_radius(settings.radius as i32);
+    prefs.set_font(settings.font as i32);
+    prefs.set_tails(settings.tails);
+    prefs.set_auto_update(settings.auto_update);
+
+    let state = Rc::new(RefCell::new(settings));
+    apply_theme(app, &state.borrow());
+
+    {
+        let weak = app.as_weak();
+        let state = state.clone();
+        let auto_update = auto_update.clone();
+        prefs.on_changed(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let p = app.global::<Prefs>();
+            let next = Settings {
+                mode: Mode::from_index(p.get_mode()),
+                light_preset: p.get_light_preset().into(),
+                dark_preset: p.get_dark_preset().into(),
+                accent: p.get_accent().max(0) as usize,
+                radius: p.get_radius().max(0) as u32,
+                font: p.get_font().max(0) as u32,
+                tails: p.get_tails(),
+                auto_update: p.get_auto_update(),
+            }
+            .sanitized();
+            auto_update.store(next.auto_update, Ordering::Relaxed);
+            apply_theme(&app, &next);
+            if let Some(path) = &file
+                && let Err(e) = next.save(path)
+            {
+                eprintln!("save settings: {e}");
+            }
+            *state.borrow_mut() = next;
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_system_theme_changed(move || {
+            if let Some(app) = weak.upgrade() {
+                apply_theme(&app, &state.borrow());
+            }
+        });
+    }
+    auto_update
+}
+
+/// Writes every theme token for the settings and the OS colour scheme.
+fn apply_theme(app: &AppWindow, s: &Settings) {
+    let t = app.global::<Theme>();
+    let p = s.palette(t.get_system_dark());
+    let accent = rgb(s.accent_for(p));
+    t.set_dark(p.dark);
+    t.set_win(rgb(p.win));
+    t.set_pane(rgb(p.pane));
+    t.set_chat(rgb(p.chat));
+    t.set_wall_a(rgb(p.wall[0]));
+    t.set_wall_b(rgb(p.wall[1]));
+    t.set_wall_c(rgb(p.wall[2]));
+    t.set_wall_angle(p.wall_angle);
+    t.set_line(rgb(p.line));
+    t.set_text(rgb(p.text));
+    t.set_muted(rgb(p.muted));
+    t.set_faint(rgb(p.faint));
+    t.set_sel(rgb(p.sel));
+    t.set_accent(accent);
+    t.set_sel_on(p.sel_on.filter(|_| s.accent == 0).map_or(accent, rgb));
+    t.set_in_bubble(rgb(p.in_bubble));
+    t.set_out_bubble(rgb(p.out_bubble));
+    t.set_in_meta(rgb(p.in_meta));
+    t.set_out_meta(rgb(p.out_meta));
+    t.set_chip_bg(slint::Color::from_argb_encoded(p.chip_bg));
+    t.set_chip_ink(rgb(p.chip_ink));
+    t.set_ok(rgb(p.ok));
+    t.set_warn(rgb(p.warn));
+    t.set_bad(rgb(p.bad));
+    t.set_r_bubble(s.radius as f32);
+    t.set_msg_font(s.font as f32);
+    t.set_tails(s.tails);
+
+    // Swatches for the current mode; the first one is the preset's own accent.
+    let mut swatches = vec![rgb(p.accent)];
+    swatches.extend(ACCENTS.iter().map(|&(l, d)| rgb(if p.dark { d } else { l })));
+    app.global::<Prefs>().set_accents(ModelRc::new(VecModel::from(swatches)));
+}
+
 fn apply(app: &AppWindow, msg: UiMsg) {
     match msg {
         UiMsg::Screen {
@@ -353,7 +527,25 @@ fn apply(app: &AppWindow, msg: UiMsg) {
                     saved: r.saved,
                 })
                 .collect();
-            set_rows(&app.get_chats(), rows);
+            ALL_CHATS.set(rows);
+            show_chats(app, &app.get_chat_query());
+        }
+        UiMsg::Me {
+            name,
+            phone,
+            ini,
+            ava,
+        } => {
+            app.set_me_name(name.into());
+            app.set_me_phone(phone.into());
+            app.set_me_ini(ini.into());
+            app.set_me_ava(ava);
+        }
+        UiMsg::Restart => {
+            if let Err(e) = updater::restart() {
+                eprintln!("restart after log out: {e}");
+            }
+            let _ = slint::quit_event_loop();
         }
         UiMsg::OpenChat(h) => {
             app.set_chat_title(h.title.into());

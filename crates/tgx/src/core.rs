@@ -42,6 +42,8 @@ pub enum Cmd {
     Login { step: String, value: String },
     /// Ask Telegram to deliver the login code another way (SMS, call).
     ResendCode,
+    /// End the session on this PC; the app restarts into the login screen.
+    LogOut,
     OpenChat(i64),
     Send(String),
     Quit(tokio::sync::oneshot::Sender<()>),
@@ -97,6 +99,10 @@ pub enum UiMsg {
         resend: String,
     },
     Fatal(String),
+    /// The signed-in account, for the menu and settings.
+    Me { name: String, phone: String, ini: String, ava: i32 },
+    /// Logged out: start a fresh process at the login screen.
+    Restart,
     Conn { state: &'static str, level: i32 },
     RouteNote(String),
     Chats(Vec<ChatRowData>),
@@ -124,6 +130,7 @@ struct Core {
     code_info: String,
     resend: String,
     my_id: i64,
+    logging_out: bool,
     users: HashMap<i64, String>,
     chats: ChatList,
     open: Option<i64>,
@@ -162,6 +169,7 @@ pub async fn run(cfg: Config, mut cmds: mpsc::UnboundedReceiver<Cmd>, ui: UiSink
         code_info: String::new(),
         resend: String::new(),
         my_id: 0,
+        logging_out: false,
         users: HashMap::new(),
         chats: ChatList::default(),
         open: None,
@@ -291,6 +299,14 @@ impl Core {
                 tokio::spawn(async move {
                     if let Err(e) = f::resend_authentication_code(None, id).await {
                         let _ = tx.send(Internal::LoginFailed(login_error(&e)));
+                    }
+                });
+            }
+            Cmd::LogOut => {
+                self.logging_out = true;
+                tokio::spawn(async move {
+                    if let Err(e) = f::log_out(id).await {
+                        eprintln!("logOut: {} {}", e.code, e.message);
                     }
                 });
             }
@@ -562,6 +578,23 @@ impl Core {
             AuthorizationState::Ready => {
                 self.show_screen("main", String::new(), false);
                 let id = self.client_id;
+                let ui = self.ui.clone();
+                tokio::spawn(async move {
+                    if let Ok(tdlib_rs::enums::User::User(u)) = f::get_me(id).await {
+                        let name = format!("{} {}", u.first_name, u.last_name).trim().to_string();
+                        let phone = if u.phone_number.is_empty() {
+                            String::new()
+                        } else {
+                            format!("+{}", u.phone_number)
+                        };
+                        ui(UiMsg::Me {
+                            ini: initials(&name),
+                            ava: avatar_tone(u.id),
+                            name,
+                            phone,
+                        });
+                    }
+                });
                 tokio::spawn(async move {
                     match f::load_chats(Some(TdChatList::Main), 100, id).await {
                         Ok(()) => {}
@@ -571,6 +604,7 @@ impl Core {
                 });
             }
             AuthorizationState::LoggingOut | AuthorizationState::Closing => {}
+            AuthorizationState::Closed if self.logging_out => (self.ui)(UiMsg::Restart),
             AuthorizationState::Closed => {
                 (self.ui)(UiMsg::Fatal("Сеанс TDLib закрыт. Перезапустите tgx.".into()))
             }

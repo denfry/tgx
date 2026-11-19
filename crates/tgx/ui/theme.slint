@@ -4,14 +4,20 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // What the OS asks for; the Rust side decides `dark` from it and the
+    // user's mode, then writes every token below.
+    out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <bool> dark: system-dark;
 
     in-out property <color> win: dark ? #17212b : #ffffff;
     in-out property <color> pane: dark ? #17212b : #ffffff;
     in-out property <color> chat: dark ? #0e1621 : #cfdcc4;
-    in-out property <brush> wall: dark
-        ? @linear-gradient(160deg, #0f1b27 0%, #0c1620 55%, #111e2b 100%)
-        : @linear-gradient(140deg, #d4e5bf 0%, #b6d4bf 38%, #bcd5df 72%, #d8e2bb 100%);
+    // Wallpaper gradient stops; the Rust side sets them from the preset.
+    in-out property <color> wall-a: dark ? #0f1b27 : #d4e5bf;
+    in-out property <color> wall-b: dark ? #0c1620 : #b6d4bf;
+    in-out property <color> wall-c: dark ? #14222f : #bcd5df;
+    in-out property <angle> wall-angle: dark ? 160deg : 140deg;
+    out property <brush> wall: @linear-gradient(wall-angle, wall-a 0%, wall-b 50%, wall-c 100%);
     in-out property <color> line: dark ? #0d141b : #e4e7ea;
     in-out property <color> text: dark ? #f2f4f6 : #121417;
     in-out property <color> muted: dark ? #7d8e9e : #6c7277;

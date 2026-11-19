@@ -44,6 +44,34 @@ export global Phone {
     callback resend-code();
 }
 
+// Appearance preferences mirrored from settings.json; Rust applies and saves
+// them on `changed()`.
+export struct PresetCard {
+    key: string,
+    name: string,
+    wall: color,
+    inb: color,
+    outb: color,
+    accent: color,
+}
+
+export global Prefs {
+    in-out property <int> mode;
+    in-out property <string> light-preset: "day";
+    in-out property <string> dark-preset: "night";
+    in-out property <int> accent;
+    in-out property <int> radius: 14;
+    in-out property <int> font: 14;
+    in-out property <bool> tails: true;
+    in-out property <bool> auto-update: true;
+    in property <[PresetCard]> light-presets;
+    in property <[PresetCard]> dark-presets;
+    // Accent swatches for the current mode; index 0 is the preset's own.
+    in property <[color]> accents;
+    callback changed();
+}
+
+
 // kind: 0 message, 1 date chip. state (outgoing only): 0 none, 1 pending, 2 sent, 3 read, 4 failed.
 export struct Msg {
     kind: int,
@@ -381,8 +409,15 @@ component CountryPicker inherits Rectangle {
     callback close();
     background: #00000066;
     // Clicks outside the card close the picker.
-    TouchArea { clicked => { root.close(); } }
-    Rectangle {
+    TouchArea {
+        clicked => {
+            if (self.mouse-x < card.x || self.mouse-x > card.x + card.width
+                || self.mouse-y < card.y || self.mouse-y > card.y + card.height) {
+                root.close();
+            }
+        }
+    }
+    card := Rectangle {
         width: 380px;
         height: min(560px, root.height - 40px);
         border-radius: 16px;
@@ -533,23 +568,184 @@ component LoginView inherits Rectangle {
     }
 }
 
+// Line icon on a 24-unit grid (spec §2.3: 1.5–1.8 px stroke, round caps,
+// no fill). Glyph fonts are not used: Windows fonts lack most of them.
+component Icon inherits Path {
+    in property <length> size: 20px;
+    in property <color> ink: Theme.muted;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: ink;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+component IconButton inherits Rectangle {
+    in property <string> path;
+    in property <color> ink: Theme.muted;
+    in property <length> icon: 20px;
+    callback clicked();
+    width: 38px;
+    height: 38px;
+    border-radius: self.width / 2;
+    background: ta.pressed ? Theme.sel.darker(4%) : ta.has-hover ? Theme.sel : transparent;
+    animate background { duration: 150ms; }
+    Icon {
+        commands: root.path;
+        size: root.icon;
+        ink: root.ink;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in-out property <bool> on;
+    callback toggled(bool);
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: on ? Theme.accent : Theme.faint.with-alpha(0.55);
+    animate background { duration: 150ms; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #ffffff;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000033;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.on = !root.on;
+            root.toggled(root.on);
+        }
+    }
+}
+
+component Range inherits Rectangle {
+    in property <int> minimum;
+    in property <int> maximum;
+    in-out property <int> value;
+    callback moved-to(int);
+    height: 24px;
+    property <float> frac: (value - minimum) / (maximum - minimum);
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.sel.darker(6%);
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.frac * root.width;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: root.frac * (root.width - self.width);
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #ffffff;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    function set-from(x: length) {
+        root.value = Math.clamp(Math.round(root.minimum + (x / root.width) * (root.maximum - root.minimum)), root.minimum, root.maximum);
+        root.moved-to(root.value);
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.set-from(self.mouse-x);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.set-from(self.mouse-x);
+            }
+        }
+    }
+}
+
+component Ticks inherits Rectangle {
+    in property <int> state;
+    in property <color> ink;
+    width: state == 3 ? 18px : 14px;
+    height: 14px;
+    if state == 1: Icon {
+        size: 14px;
+        ink: root.ink;
+        stroke-width: 1.6px;
+        commands: "M12 3 A9 9 0 1 0 12.01 3 Z M12 7.5 V12 L15 14";
+    }
+    if state == 2: Icon {
+        size: 14px;
+        ink: root.ink;
+        stroke-width: 2px;
+        commands: "M4 12.5 L9.5 18 L20 6.5";
+    }
+    if state == 3: Path {
+        width: 18px;
+        height: 14px;
+        viewbox-width: 30;
+        viewbox-height: 24;
+        stroke: root.ink;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M2 12.5 L7.5 18 L18 6.5 M13 17 L14 18 L24.5 6.5";
+    }
+    if state == 4: Icon {
+        size: 14px;
+        ink: Theme.bad;
+        stroke-width: 2px;
+        commands: "M12 3 A9 9 0 1 0 12.01 3 Z M12 7.5 V13 M12 16.5 V16.6";
+    }
+}
+
 component ChatItem inherits Rectangle {
     in property <ChatRow> data;
     in property <bool> selected;
     callback clicked();
-    height: 66px;
-    background: selected ? Theme.sel-on : ta.has-hover ? Theme.sel : transparent;
+    height: 68px;
     property <color> ink: selected ? Theme.sel-on-ink : Theme.text;
-    property <color> sub: selected ? Theme.sel-on-ink.with-alpha(0.85) : Theme.muted;
-    ta := TouchArea { clicked => { root.clicked(); } }
+    property <color> sub: selected ? Theme.sel-on-ink.with-alpha(0.8) : Theme.muted;
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        border-radius: 12px;
+        background: root.selected ? Theme.sel-on : ta.has-hover ? Theme.sel : transparent;
+        animate background { duration: 150ms; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 11px;
+        padding-left: 16px;
+        padding-right: 18px;
+        spacing: 12px;
         VerticalLayout {
             alignment: center;
             Avatar {
-                size: 50px;
+                size: 48px;
                 ini: data.ini;
                 ava: data.ava;
                 saved: data.saved;
@@ -557,7 +753,7 @@ component ChatItem inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            spacing: 3px;
+            spacing: 4px;
             HorizontalLayout {
                 spacing: 6px;
                 Text {
@@ -568,9 +764,14 @@ component ChatItem inherits Rectangle {
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
+                if data.muted: Icon {
+                    size: 13px;
+                    ink: sub;
+                    commands: "M11 5 L6 9 H3 V15 H6 L11 19 Z M16 9 L21 15 M21 9 L16 15";
+                }
                 Text {
                     text: data.time;
-                    color: sub;
+                    color: data.unread > 0 && !selected ? Theme.accent : sub;
                     font-size: 12px;
                     horizontal-stretch: 0;
                 }
@@ -589,7 +790,7 @@ component ChatItem inherits Rectangle {
                     width: max(20px, badge.preferred-width + 12px);
                     height: 20px;
                     border-radius: 10px;
-                    background: selected ? Theme.sel-on-ink : data.muted ? Theme.muted : Theme.accent;
+                    background: selected ? Theme.sel-on-ink : data.muted ? Theme.faint : Theme.accent;
                     badge := Text {
                         text: data.unread > 999 ? "999+" : "\{data.unread}";
                         color: selected ? Theme.sel-on : Theme.accent-ink;
@@ -597,15 +798,14 @@ component ChatItem inherits Rectangle {
                         font-weight: 600;
                     }
                 }
+                if data.unread == 0 && data.pinned: Icon {
+                    size: 14px;
+                    ink: Theme.faint;
+                    commands: "M9 4 H15 L14 10 L17 13 H7 L10 10 Z M12 13 V20";
+                }
             }
         }
     }
-}
-
-component Ticks inherits Text {
-    in property <int> state;
-    text: state == 1 ? "◷" : state == 2 ? "✓" : state == 3 ? "✓✓" : state == 4 ? "!" : "";
-    font-size: 12px;
 }
 
 component Bubble inherits HorizontalLayout {
@@ -617,9 +817,10 @@ component Bubble inherits HorizontalLayout {
     property <bool> tail: Theme.tails && m.last;
     property <color> bg: m.out ? Theme.out-bubble : Theme.in-bubble;
     alignment: m.out ? end : start;
-    padding-left: 14px;
-    padding-right: 14px;
-    padding-top: m.first ? 6px : 1px;
+    padding-left: 16px;
+    // Clear of the overlay scrollbar.
+    padding-right: 24px;
+    padding-top: m.first ? 6px : 2px;
     spacing: 6px;
 
     if group && !m.out: Rectangle {
@@ -660,13 +861,13 @@ component Bubble inherits HorizontalLayout {
             border-bottom-left-radius: !m.out ? (tail ? 0px : m.last ? r : small) : r;
             border-top-right-radius: m.out && !m.first ? small : r;
             border-bottom-right-radius: m.out ? (tail ? 0px : m.last ? r : small) : r;
-            drop-shadow-blur: 1.5px;
+            drop-shadow-blur: 2px;
             drop-shadow-offset-y: 1px;
-            drop-shadow-color: Theme.dark ? #00000059 : #10232f24;
+            drop-shadow-color: Theme.dark ? #00000059 : #10232f1f;
             VerticalLayout {
-                padding-left: 11px;
-                padding-right: 11px;
-                padding-top: 6px;
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 7px;
                 padding-bottom: 6px;
                 spacing: 2px;
                 if group && !m.out && m.first && m.sender != "": Text {
@@ -687,11 +888,15 @@ component Bubble inherits HorizontalLayout {
                     Text {
                         text: m.time;
                         color: m.out ? Theme.out-meta : Theme.in-meta;
-                        font-size: 12px;
+                        font-size: 11px;
+                        vertical-alignment: center;
                     }
-                    if m.out: Ticks {
-                        state: m.state;
-                        color: m.state == 4 ? Theme.bad : Theme.out-meta;
+                    if m.out && m.state != 0: VerticalLayout {
+                        alignment: center;
+                        Ticks {
+                            state: m.state;
+                            ink: Theme.out-meta;
+                        }
                     }
                 }
             }
@@ -709,7 +914,7 @@ component Conversation inherits Rectangle {
     in property <[Msg]> messages;
     in property <bool> has-chat;
     callback send(string);
-    background: Theme.chat;
+    background: Theme.wall;
 
     // Bumped by the app when a chat is opened: jump to the newest message.
     in property <int> scroll-token;
@@ -719,12 +924,20 @@ component Conversation inherits Rectangle {
         composer.focus();
     }
 
+    function submit() {
+        if (composer.text != "") {
+            root.send(composer.text);
+            composer.text = "";
+            composer.focus();
+        }
+    }
+
     VerticalLayout {
         Rectangle {
-            height: 54px;
+            height: 58px;
             background: Theme.win;
             HorizontalLayout {
-                padding-left: 16px;
+                padding-left: 18px;
                 padding-right: 16px;
                 spacing: 12px;
                 VerticalLayout {
@@ -738,14 +951,15 @@ component Conversation inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 600; overflow: elide; }
+                    spacing: 1px;
+                    Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
                     Text { text: root.subtitle; color: Theme.muted; font-size: 13px; overflow: elide; }
                 }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         }
         Rectangle {
-            background: Theme.wall;
+            vertical-stretch: 1;
             history := ScrollView {
                 // Follow new messages while the user is at the bottom.
                 in-out property <bool> stick: true;
@@ -758,107 +972,834 @@ component Conversation inherits Rectangle {
                     self.stick = self.content-y <= self.visible-height - self.content-height + 40px;
                 }
                 VerticalLayout {
-                    padding-top: 8px;
-                    padding-bottom: 10px;
+                    padding-top: 10px;
+                    padding-bottom: 8px;
                     for m in root.messages: VerticalLayout {
                         if m.kind == 1: HorizontalLayout {
                             alignment: center;
-                            padding-top: 10px;
-                            padding-bottom: 4px;
+                            padding-top: 12px;
+                            padding-bottom: 6px;
                             Rectangle {
-                                width: chip.preferred-width + 20px;
-                                height: 22px;
-                                border-radius: 11px;
+                                width: chip.preferred-width + 22px;
+                                height: 24px;
+                                border-radius: 12px;
                                 background: Theme.chip-bg;
-                                chip := Text { text: m.text; color: Theme.chip-ink; font-size: 13px; font-weight: 500; }
+                                chip := Text { text: m.text; color: Theme.chip-ink; font-size: 12px; font-weight: 600; }
                             }
                         }
                         if m.kind == 0: Bubble {
                             m: m;
                             group: root.group;
-                            max-w: min(540px, history.visible-width * 0.76);
+                            max-w: min(560px, history.visible-width * 0.74);
                         }
                     }
                 }
             }
         }
-        Rectangle {
-            height: 52px;
-            background: Theme.win;
-            Rectangle { y: 0; height: 1px; background: Theme.line; }
-            HorizontalLayout {
-                padding-left: 18px;
-                padding-right: 10px;
-                spacing: 8px;
+        // Floating composer over the wallpaper.
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 6px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 46px;
+                border-radius: 23px;
+                background: Theme.win;
+                drop-shadow-blur: 6px;
+                drop-shadow-offset-y: 1px;
+                drop-shadow-color: Theme.dark ? #00000066 : #10232f26;
                 composer := TextInput {
+                    x: 20px;
+                    width: parent.width - 40px;
                     vertical-alignment: center;
                     font-size: Theme.msg-font;
                     color: Theme.text;
                     single-line: true;
-                    accepted => {
-                        if (self.text != "") {
-                            root.send(self.text);
-                            self.text = "";
-                        }
-                    }
+                    accepted => { root.submit(); }
                 }
-                Rectangle {
-                    width: 40px;
-                    send-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            if (composer.text != "") {
-                                root.send(composer.text);
-                                composer.text = "";
-                                composer.focus();
-                            }
-                        }
-                    }
-                    Rectangle {
-                        width: 36px;
-                        height: 36px;
-                        border-radius: 18px;
-                        background: composer.text == "" ? transparent : send-ta.has-hover ? Theme.accent.darker(6%) : Theme.accent;
-                        Text {
-                            text: "➤";
-                            font-size: 16px;
-                            color: composer.text == "" ? Theme.faint : Theme.accent-ink;
-                        }
-                    }
+                if composer.text == "": Text {
+                    x: 20px;
+                    text: "Сообщение";
+                    color: Theme.faint;
+                    font-size: Theme.msg-font;
+                    vertical-alignment: center;
                 }
             }
-            if composer.text == "": Text {
-                x: 18px;
-                text: "Сообщение";
-                color: Theme.faint;
-                font-size: Theme.msg-font;
-                vertical-alignment: center;
+            Rectangle {
+                width: 46px;
+                height: 46px;
+                border-radius: 23px;
+                background: composer.text == "" ? Theme.win : send-ta.has-hover ? Theme.accent.darker(8%) : Theme.accent;
+                drop-shadow-blur: 6px;
+                drop-shadow-offset-y: 1px;
+                drop-shadow-color: Theme.dark ? #00000066 : #10232f26;
+                animate background { duration: 150ms; }
+                Icon {
+                    x: (parent.width - self.width) / 2 + 1px;
+                    size: 22px;
+                    ink: composer.text == "" ? Theme.faint : Theme.accent-ink;
+                    commands: "M4.5 12 L19.5 4.5 L15.5 19.5 L11.5 13 Z M11.5 13 L19.5 4.5";
+                }
+                send-ta := TouchArea {
+                    mouse-cursor: composer.text == "" ? MouseCursor.default : MouseCursor.pointer;
+                    clicked => { root.submit(); }
+                }
             }
         }
     }
     if !has-chat: Rectangle {
         background: Theme.wall;
-        Rectangle {
-            width: hint.preferred-width + 24px;
-            height: 28px;
-            border-radius: 14px;
-            background: Theme.chip-bg;
-            hint := Text {
-                text: "Выберите чат, чтобы начать переписку";
-                color: Theme.chip-ink;
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 88px;
+                    height: 88px;
+                    border-radius: 44px;
+                    background: Theme.chip-bg;
+                    Icon {
+                        size: 40px;
+                        ink: Theme.chip-ink;
+                        stroke-width: 1.5px;
+                        commands: "M4 6.5 A2.5 2.5 0 0 1 6.5 4 H17.5 A2.5 2.5 0 0 1 20 6.5 V14.5 A2.5 2.5 0 0 1 17.5 17 H10 L6 20 V17 H6.5 A2.5 2.5 0 0 1 4 14.5 Z";
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: hint.preferred-width + 28px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: Theme.chip-bg;
+                    hint := Text {
+                        text: "Выберите чат, чтобы начать переписку";
+                        color: Theme.chip-ink;
+                        font-size: 13px;
+                        font-weight: 500;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SearchField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    callback edited(string);
+    height: 38px;
+    border-radius: 19px;
+    background: input.has-focus ? Theme.win : Theme.sel;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    animate background { duration: 150ms; }
+    Icon {
+        x: 12px;
+        size: 17px;
+        ink: input.has-focus ? Theme.accent : Theme.faint;
+        commands: "M10.5 4 A6.5 6.5 0 1 0 10.51 4 Z M15.5 15.5 L20 20";
+    }
+    input := TextInput {
+        x: 38px;
+        width: parent.width - 70px;
+        vertical-alignment: center;
+        font-size: 14px;
+        color: Theme.text;
+        single-line: true;
+        edited => { root.edited(self.text); }
+    }
+    if input.text == "": Text {
+        x: 38px;
+        text: "Поиск";
+        color: Theme.faint;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    if input.text != "": IconButton {
+        x: parent.width - self.width - 2px;
+        width: 34px;
+        height: 34px;
+        icon: 15px;
+        path: "M6 6 L18 18 M18 6 L6 18";
+        clicked => {
+            input.text = "";
+            root.edited("");
+        }
+    }
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <string> path;
+    in property <string> value;
+    in property <bool> danger;
+    in property <bool> chevron: true;
+    callback clicked();
+    height: 48px;
+    border-radius: 10px;
+    background: ta.has-hover ? Theme.sel : transparent;
+    animate background { duration: 150ms; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: root.path;
+                ink: root.danger ? Theme.bad : Theme.muted;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.danger ? Theme.bad : Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.value != "": Text {
+            text: root.value;
+            color: Theme.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        if root.chevron: VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 16px;
+                ink: Theme.faint;
+                commands: "M9 5 L16 12 L9 19";
+            }
+        }
+    }
+}
+
+component SectionTitle inherits Text {
+    color: Theme.accent;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+component Card inherits Rectangle {
+    background: Theme.win;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line;
+}
+
+component Segmented inherits Rectangle {
+    in-out property <int> current;
+    in property <[string]> items;
+    callback picked(int);
+    height: 36px;
+    border-radius: 10px;
+    background: Theme.sel;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for it[i] in root.items: Rectangle {
+            border-radius: 8px;
+            background: i == root.current ? Theme.win : seg-ta.has-hover ? Theme.sel.darker(3%) : transparent;
+            drop-shadow-blur: i == root.current ? 3px : 0px;
+            drop-shadow-color: #0000001f;
+            animate background { duration: 150ms; }
+            Text {
+                text: it;
+                color: i == root.current ? Theme.text : Theme.muted;
                 font-size: 13px;
+                font-weight: i == root.current ? 600 : 400;
+            }
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current = i;
+                    root.picked(i);
+                }
+            }
+        }
+    }
+}
+
+component PresetTile inherits VerticalLayout {
+    in property <PresetCard> p;
+    in property <bool> selected;
+    callback clicked();
+    spacing: 6px;
+    Rectangle {
+        width: 112px;
+        height: 76px;
+        border-radius: 12px;
+        background: p.wall;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? Theme.accent : Theme.line;
+        clip: true;
+        Rectangle {
+            x: 10px;
+            y: 12px;
+            width: 58px;
+            height: 18px;
+            border-radius: 9px;
+            background: p.inb;
+        }
+        Rectangle {
+            x: parent.width - self.width - 10px;
+            y: 38px;
+            width: 64px;
+            height: 18px;
+            border-radius: 9px;
+            background: p.outb;
+        }
+        Rectangle {
+            x: parent.width - 22px;
+            y: 62px;
+            width: 12px;
+            height: 6px;
+            border-radius: 3px;
+            background: p.accent;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+    Text {
+        text: p.name;
+        horizontal-alignment: center;
+        color: root.selected ? Theme.accent : Theme.text;
+        font-size: 13px;
+        font-weight: root.selected ? 600 : 400;
+    }
+}
+
+component Drawer inherits Rectangle {
+    in property <bool> open;
+    in property <string> me-name;
+    in property <string> me-phone;
+    in property <string> me-ini;
+    in property <int> me-ava;
+    in property <string> version;
+    callback close();
+    callback settings();
+    callback about();
+
+    background: open ? #00000059 : transparent;
+    animate background { duration: 200ms; }
+    TouchArea {
+        enabled: root.open;
+        clicked => {
+            if (self.mouse-x > panel.width) {
+                root.close();
+            }
+        }
+    }
+    panel := Rectangle {
+        x: root.open ? 0px : -self.width - 20px;
+        width: 300px;
+        background: Theme.win;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000040;
+        animate x { duration: 200ms; easing: ease-out; }
+        TouchArea { }
+        VerticalLayout {
+            Rectangle {
+                height: 150px;
+                background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent.darker(25%) 100%);
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 6px;
+                    alignment: end;
+                    Avatar {
+                        size: 58px;
+                        ini: root.me-ini;
+                        ava: root.me-ava;
+                    }
+                    Rectangle { height: 4px; }
+                    Text { text: root.me-name; color: #ffffff; font-size: 15px; font-weight: 600; overflow: elide; }
+                    Text { text: root.me-phone; color: #ffffffcc; font-size: 13px; }
+                }
+            }
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                MenuRow {
+                    label: "Настройки";
+                    chevron: false;
+                    path: "M4 6 H13 M17 6 H20 M15 4 V8 M4 12 H7 M11 12 H20 M9 10 V14 M4 18 H11 M15 18 H20 M13 16 V20";
+                    clicked => { root.settings(); }
+                }
+                Rectangle {
+                    height: 48px;
+                    border-radius: 10px;
+                    background: night-ta.has-hover ? Theme.sel : transparent;
+                    night-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Prefs.mode = Theme.dark ? 1 : 2;
+                            Prefs.changed();
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 12px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { commands: "M20 14.5 A8 8 0 1 1 9.5 4 A6.5 6.5 0 0 0 20 14.5 Z"; }
+                        }
+                        Text {
+                            text: "Ночной режим";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                on: Theme.dark;
+                                toggled(v) => {
+                                    Prefs.mode = v ? 2 : 1;
+                                    Prefs.changed();
+                                }
+                            }
+                        }
+                    }
+                }
+                MenuRow {
+                    label: "О tgx";
+                    chevron: false;
+                    path: "M12 3 A9 9 0 1 0 12.01 3 Z M12 11 V16.5 M12 7.5 V7.6";
+                    clicked => { root.about(); }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            Text {
+                text: "tgx " + root.version;
+                color: Theme.faint;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+            Rectangle { height: 14px; }
+        }
+    }
+}
+
+component SettingsWindow inherits Rectangle {
+    in-out property <string> page: "root";
+    in property <string> me-name;
+    in property <string> me-phone;
+    in property <string> me-ini;
+    in property <int> me-ava;
+    in property <string> version;
+    in property <string> conn-state;
+    in property <int> conn-level;
+    in property <string> route;
+    in property <string> update-note;
+    callback close();
+    callback log-out();
+    callback open-url(string);
+    property <bool> confirm-logout;
+
+    background: #00000066;
+    // Closes on clicks outside the card only, whatever the card's children do
+    // with the event.
+    TouchArea {
+        clicked => {
+            if (self.mouse-x < card.x || self.mouse-x > card.x + card.width
+                || self.mouse-y < card.y || self.mouse-y > card.y + card.height) {
+                root.close();
             }
         }
     }
 
+    card := Rectangle {
+        width: 480px;
+        height: min(700px, root.height - 40px);
+        border-radius: 16px;
+        background: Theme.pane;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000050;
+        clip: true;
+        TouchArea { }
+        VerticalLayout {
+            // Header
+            Rectangle {
+                height: 58px;
+                HorizontalLayout {
+                    padding-left: root.page == "root" ? 20px : 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    if root.page != "root": VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            path: "M15 5 L8 12 L15 19";
+                            clicked => {
+                                root.page = "root";
+                                root.confirm-logout = false;
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.page == "look" ? "Оформление"
+                            : root.page == "net" ? "Соединение"
+                            : root.page == "updates" ? "Обновления"
+                            : root.page == "about" ? "О tgx" : "Настройки";
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            path: "M6 6 L18 18 M18 6 L6 18";
+                            clicked => { root.close(); }
+                        }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            }
+
+            if root.page == "root": VerticalLayout {
+                padding: 12px;
+                spacing: 12px;
+                Card {
+                    height: 92px;
+                    HorizontalLayout {
+                        padding: 16px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            Avatar { size: 60px; ini: root.me-ini; ava: root.me-ava; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 3px;
+                            Text { text: root.me-name; color: Theme.text; font-size: 17px; font-weight: 600; overflow: elide; }
+                            Text { text: root.me-phone; color: Theme.muted; font-size: 14px; }
+                        }
+                    }
+                }
+                Card {
+                    height: list.preferred-height;
+                    list := VerticalLayout {
+                        padding: 6px;
+                        MenuRow {
+                            label: "Оформление";
+                            path: "M12 3 C12 3 5 10.5 5 15 A7 7 0 0 0 19 15 C19 10.5 12 3 12 3 Z";
+                            clicked => { root.page = "look"; }
+                        }
+                        MenuRow {
+                            label: "Соединение";
+                            value: root.conn-state;
+                            path: "M2.5 9 A14 14 0 0 1 21.5 9 M5.5 12.5 A9.5 9.5 0 0 1 18.5 12.5 M8.5 16 A5 5 0 0 1 15.5 16 M12 19.5 V19.6";
+                            clicked => { root.page = "net"; }
+                        }
+                        MenuRow {
+                            label: "Обновления";
+                            value: Prefs.auto-update ? "авто" : "выкл";
+                            path: "M12 4 V15 M7 10 L12 15 L17 10 M5 20 H19";
+                            clicked => { root.page = "updates"; }
+                        }
+                        MenuRow {
+                            label: "О tgx";
+                            value: root.version;
+                            path: "M12 3 A9 9 0 1 0 12.01 3 Z M12 11 V16.5 M12 7.5 V7.6";
+                            clicked => { root.page = "about"; }
+                        }
+                    }
+                }
+                Card {
+                    height: 60px;
+                    VerticalLayout {
+                        padding: 6px;
+                        MenuRow {
+                            label: root.confirm-logout ? "Нажмите ещё раз, чтобы выйти" : "Выйти из аккаунта";
+                            danger: true;
+                            chevron: false;
+                            path: "M15 4 H19 V20 H15 M10 8 L6 12 L10 16 M6 12 H16";
+                            clicked => {
+                                if (root.confirm-logout) {
+                                    root.log-out();
+                                } else {
+                                    root.confirm-logout = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.page == "look": ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 14px;
+                    // Live preview with the current tokens.
+                    Rectangle {
+                        height: 150px;
+                        border-radius: 14px;
+                        background: Theme.wall;
+                        clip: true;
+                        VerticalLayout {
+                            alignment: center;
+                            Bubble {
+                                max-w: 300px;
+                                m: { kind: 0, out: false, text: "Привет! Как тебе новая тема?", time: "12:40", first: true, last: true, state: 0 };
+                            }
+                            Bubble {
+                                max-w: 300px;
+                                m: { kind: 0, out: true, text: "Выглядит отлично 🔥", time: "12:41", first: true, last: true, state: 3 };
+                            }
+                        }
+                    }
+                    SectionTitle { text: "Режим"; }
+                    Segmented {
+                        items: ["Как в системе", "Светлый", "Тёмный"];
+                        current: Prefs.mode;
+                        picked(i) => {
+                            Prefs.mode = i;
+                            Prefs.changed();
+                        }
+                    }
+                    SectionTitle { text: "Светлая тема"; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        for p in Prefs.light-presets: PresetTile {
+                            p: p;
+                            selected: Prefs.light-preset == p.key;
+                            clicked => {
+                                Prefs.light-preset = p.key;
+                                if (Prefs.mode == 2) { Prefs.mode = 1; }
+                                Prefs.changed();
+                            }
+                        }
+                    }
+                    SectionTitle { text: "Тёмная тема"; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        for p in Prefs.dark-presets: PresetTile {
+                            p: p;
+                            selected: Prefs.dark-preset == p.key;
+                            clicked => {
+                                Prefs.dark-preset = p.key;
+                                if (Prefs.mode == 1) { Prefs.mode = 2; }
+                                Prefs.changed();
+                            }
+                        }
+                    }
+                    SectionTitle { text: "Акцентный цвет"; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        for c[i] in Prefs.accents: Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
+                            border-width: Prefs.accent == i ? 2px : 0px;
+                            border-color: c;
+                            Rectangle {
+                                width: Prefs.accent == i ? 24px : 30px;
+                                height: self.width;
+                                border-radius: self.width / 2;
+                                background: c;
+                                animate width { duration: 150ms; }
+                            }
+                            if i == 0: Text {
+                                text: "A";
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    Prefs.accent = i;
+                                    Prefs.changed();
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        SectionTitle { text: "Скругление сообщений"; horizontal-stretch: 1; }
+                        Text { text: "\{Prefs.radius} px"; color: Theme.muted; font-size: 13px; }
+                    }
+                    Range {
+                        minimum: 2;
+                        maximum: 22;
+                        value: Prefs.radius;
+                        moved-to(v) => {
+                            Prefs.radius = v;
+                            Prefs.changed();
+                        }
+                    }
+                    HorizontalLayout {
+                        SectionTitle { text: "Размер текста"; horizontal-stretch: 1; }
+                        Text { text: "\{Prefs.font} px"; color: Theme.muted; font-size: 13px; }
+                    }
+                    Range {
+                        minimum: 12;
+                        maximum: 18;
+                        value: Prefs.font;
+                        moved-to(v) => {
+                            Prefs.font = v;
+                            Prefs.changed();
+                        }
+                    }
+                    HorizontalLayout {
+                        Text {
+                            text: "Хвостики у сообщений";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Toggle {
+                            on: Prefs.tails;
+                            toggled(v) => {
+                                Prefs.tails = v;
+                                Prefs.changed();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page == "net": VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+                Card {
+                    height: net.preferred-height;
+                    net := VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: root.conn-level == 0 ? Theme.ok : root.conn-level == 1 ? Theme.warn : Theme.bad;
+                                }
+                            }
+                            Text { text: root.conn-state; color: Theme.text; font-size: 16px; font-weight: 600; }
+                        }
+                        Text {
+                            text: "Маршрут: " + root.route + " — встроенный транспорт. Telegram идёт через WebSocket-шлюзы web.telegram.org, отдельный прокси не нужен.";
+                            wrap: word-wrap;
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Text {
+                            text: "DC1–DC5 → kws1…kws5.web.telegram.org:443";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            font-family: Theme.mono;
+                        }
+                    }
+                }
+                Text {
+                    text: "Свои прокси и порядок маршрутов появятся в следующих версиях.";
+                    wrap: word-wrap;
+                    color: Theme.faint;
+                    font-size: 12px;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.page == "updates": VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+                Card {
+                    height: upd.preferred-height;
+                    upd := VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "Обновлять автоматически";
+                                color: Theme.text;
+                                font-size: 14px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Toggle {
+                                on: Prefs.auto-update;
+                                toggled(v) => {
+                                    Prefs.auto-update = v;
+                                    Prefs.changed();
+                                }
+                            }
+                        }
+                        Text {
+                            text: "tgx проверяет релизы на GitHub раз в 6 часов и ставит только версии с верной подписью разработчика. Новая версия включается после перезапуска.";
+                            wrap: word-wrap;
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Text {
+                            text: "Текущая версия: " + root.version + (root.update-note != "" ? "\n" + root.update-note : "");
+                            color: Theme.text;
+                            font-size: 13px;
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.page == "about": VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                alignment: start;
+                Text { text: "tgx"; color: Theme.accent; font-size: 34px; font-weight: 700; horizontal-alignment: center; }
+                Text { text: "версия " + root.version; color: Theme.muted; font-size: 13px; horizontal-alignment: center; }
+                Text {
+                    text: "Лёгкий клиент Telegram для Windows со встроенным обходом блокировок. Всё хранится только на этом компьютере.";
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                Rectangle { height: 6px; }
+                LinkText {
+                    text: "Исходный код на GitHub";
+                    clicked => { root.open-url("https://github.com/denfry/tgx"); }
+                }
+                Text {
+                    text: "Свободная программа, GPL-3.0. Неофициальный клиент, не связан с Telegram.";
+                    wrap: word-wrap;
+                    color: Theme.faint;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
 }
 
 export component AppWindow inherits Window {
     title: "tgx";
-    preferred-width: 1200px;
-    preferred-height: 780px;
+    icon: @image-url("../assets/tgx.png");
+    preferred-width: 1240px;
+    preferred-height: 800px;
     min-width: 900px;
-    min-height: 560px;
+    min-height: 580px;
     background: Theme.win;
     default-font-family: "Segoe UI";
 
@@ -879,6 +1820,12 @@ export component AppWindow inherits Window {
     in property <bool> chat-group;
     in property <[Msg]> messages;
 
+    in property <string> me-name;
+    in property <string> me-phone;
+    in property <string> me-ini: "?";
+    in property <int> me-ava;
+    in property <string> version;
+
     in property <string> conn-state: "подключение";
     in property <int> conn-level: 1;
     in property <string> route: "WS";
@@ -891,8 +1838,19 @@ export component AppWindow inherits Window {
     callback change-number();
     callback open-chat(string);
     callback send(string);
+    callback search-chats(string);
+    in-out property <string> chat-query;
+    callback log-out();
+    callback open-url(string);
+    // The OS switched between light and dark.
+    callback system-theme-changed();
+    out property <bool> system-dark: Theme.system-dark;
+    changed system-dark => { root.system-theme-changed(); }
 
     in property <int> scroll-token;
+    property <bool> drawer-open;
+    property <bool> settings-open;
+    property <string> settings-page: "root";
 
     VerticalLayout {
         Rectangle {
@@ -919,21 +1877,36 @@ export component AppWindow inherits Window {
             }
             if screen == "main": HorizontalLayout {
                 Rectangle {
-                    width: 330px;
+                    width: 340px;
                     background: Theme.pane;
                     VerticalLayout {
-                        Rectangle {
-                            height: 54px;
-                            Text {
-                                x: 16px;
-                                text: "Чаты";
-                                font-size: 18px;
-                                font-weight: 600;
-                                color: Theme.text;
+                        HorizontalLayout {
+                            height: 58px;
+                            padding-left: 10px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    path: "M4 7 H20 M4 12 H20 M4 17 H20";
+                                    clicked => { root.drawer-open = true; }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                SearchField {
+                                    edited(q) => {
+                                        root.chat-query = q;
+                                        root.search-chats(q);
+                                    }
+                                }
                             }
                         }
                         ScrollView {
+                            vertical-stretch: 1;
                             VerticalLayout {
+                                padding-bottom: 8px;
                                 for c in root.chats: ChatItem {
                                     data: c;
                                     selected: c.key == root.selected-key;
@@ -969,5 +1942,40 @@ export component AppWindow inherits Window {
             update: root.update-note;
             update-clicked => { root.restart-for-update(); }
         }
+    }
+
+    if screen == "main": Drawer {
+        open: root.drawer-open;
+        me-name: root.me-name;
+        me-phone: root.me-phone;
+        me-ini: root.me-ini;
+        me-ava: root.me-ava;
+        version: root.version;
+        close => { root.drawer-open = false; }
+        settings => {
+            root.drawer-open = false;
+            root.settings-page = "root";
+            root.settings-open = true;
+        }
+        about => {
+            root.drawer-open = false;
+            root.settings-page = "about";
+            root.settings-open = true;
+        }
+    }
+    if settings-open: SettingsWindow {
+        page: root.settings-page;
+        me-name: root.me-name;
+        me-phone: root.me-phone;
+        me-ini: root.me-ini;
+        me-ava: root.me-ava;
+        version: root.version;
+        conn-state: root.conn-state;
+        conn-level: root.conn-level;
+        route: root.route;
+        update-note: root.update-note;
+        close => { root.settings-open = false; }
+        log-out => { root.log-out(); }
+        open-url(u) => { root.open-url(u); }
     }
 }
