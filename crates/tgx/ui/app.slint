@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export { Theme }
@@ -15,6 +15,33 @@ export struct ChatRow {
     ini: string,
     ava: int,
     saved: bool,
+}
+
+export struct CountryRow {
+    iso: string,
+    name: string,
+    code: string,
+    flag: image,
+}
+
+// Phone entry state; the Rust side (phone.rs) matches codes and formats.
+export global Phone {
+    in-out property <string> code: "7";
+    in-out property <string> number;
+    // "" while the code matches no country.
+    in property <string> country: "Россия";
+    in property <image> flag;
+    in property <string> placeholder: "000 000 00 00";
+    in property <[CountryRow]> countries;
+    // Bumped by Rust to move focus to the number field.
+    in property <int> focus-number;
+    // Code screen: "send the code another way" label, empty when not offered.
+    in property <string> resend;
+    callback code-edited(string);
+    callback number-edited(string);
+    callback search(string);
+    callback pick(string);
+    callback resend-code();
 }
 
 // kind: 0 message, 1 date chip. state (outgoing only): 0 none, 1 pending, 2 sent, 3 read, 4 failed.
@@ -54,6 +81,8 @@ component Field inherits Rectangle {
     in property <InputType> type: secret ? InputType.password : InputType.text;
     in-out property <string> value <=> input.text;
     callback accepted(string);
+    callback edited(string);
+    public function focus-input() { input.focus(); }
     height: 44px;
     border-radius: 10px;
     border-width: input.has-focus ? 2px : 1px;
@@ -68,6 +97,7 @@ component Field inherits Rectangle {
         input-type: root.type;
         single-line: true;
         accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
     }
     if input.text == "": Text {
         x: 14px;
@@ -143,17 +173,301 @@ component StatusBar inherits Rectangle {
     }
 }
 
+component LinkText inherits Text {
+    callback clicked();
+    color: ta.has-hover ? Theme.accent.darker(10%) : Theme.accent;
+    font-size: 14px;
+    horizontal-alignment: center;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component FlagImage inherits VerticalLayout {
+    in property <image> source;
+    alignment: center;
+    Rectangle {
+        width: 24px;
+        height: 18px;
+        border-radius: 3px;
+        clip: true;
+        border-width: 1px;
+        border-color: #0000001a;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.source;
+            image-fit: cover;
+        }
+    }
+}
+
+component PhoneEntry inherits VerticalLayout {
+    in property <bool> busy;
+    in property <bool> online;
+    in property <string> error;
+    callback submit(string);
+    callback open-picker();
+    spacing: 12px;
+
+    property <int> focus-token: Phone.focus-number;
+    changed focus-token => { number-input.focus(); }
+    init => { number-input.focus(); }
+
+    // Country selector.
+    Rectangle {
+        height: 44px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: country-ta.has-hover ? Theme.accent : Theme.line;
+        background: Theme.win;
+        country-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open-picker(); }
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            if Phone.country != "": FlagImage { source: Phone.flag; }
+            Text {
+                text: Phone.code == "" ? "Страна" : Phone.country == "" ? "Неизвестный код страны" : Phone.country;
+                color: Phone.country == "" && Phone.code != "" ? Theme.bad : Theme.text;
+                font-size: 16px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 10px;
+                    height: 6px;
+                    commands: "M 0 0 L 5 5 L 10 0";
+                    stroke: Theme.muted;
+                    stroke-width: 1.6px;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 92px;
+            height: 44px;
+            border-radius: 10px;
+            border-width: code-input.has-focus ? 2px : 1px;
+            border-color: code-input.has-focus ? Theme.accent : Theme.line;
+            background: Theme.win;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+                spacing: 1px;
+                Text {
+                    horizontal-stretch: 0;
+                    text: "+";
+                    color: Theme.text;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                }
+                code-input := TextInput {
+                    horizontal-stretch: 1;
+                    text <=> Phone.code;
+                    font-size: 16px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => {
+                        Phone.code-edited(self.text);
+                        self.set-selection-offsets(self.text.character-count, self.text.character-count);
+                    }
+                    accepted => { number-input.focus(); }
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 44px;
+            border-radius: 10px;
+            border-width: number-input.has-focus ? 2px : 1px;
+            border-color: number-input.has-focus ? Theme.accent : Theme.line;
+            background: Theme.win;
+            number-input := TextInput {
+                x: 14px;
+                width: parent.width - 28px;
+                text <=> Phone.number;
+                font-size: 16px;
+                color: Theme.text;
+                vertical-alignment: center;
+                single-line: true;
+                edited => {
+                    Phone.number-edited(self.text);
+                    self.set-selection-offsets(self.text.character-count, self.text.character-count);
+                }
+                key-pressed(e) => {
+                    // Backspace in an empty number field goes back to the code.
+                    if (e.text == Key.Backspace && self.text == "") {
+                        code-input.focus();
+                        return accept;
+                    }
+                    reject
+                }
+                accepted => {
+                    if (!root.busy && Phone.number != "" && Phone.code != "") {
+                        root.submit("+" + Phone.code + Phone.number);
+                    }
+                }
+            }
+            if Phone.number == "": Text {
+                x: 14px;
+                text: Phone.placeholder;
+                color: Theme.faint;
+                font-size: 16px;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if error != "": Text {
+        text: error;
+        color: Theme.bad;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    Button {
+        label: !busy ? "Продолжить" : online ? "Проверяем…" : "Ждём соединения…";
+        enabled: !busy && Phone.number != "" && Phone.code != "";
+        clicked => { root.submit("+" + Phone.code + Phone.number); }
+    }
+}
+
+component SecretEntry inherits VerticalLayout {
+    in property <string> step;
+    in property <bool> busy;
+    in property <bool> online;
+    in property <string> error;
+    callback submit(string);
+    callback change-number();
+    spacing: 12px;
+    init => { field.focus-input(); }
+    field := Field {
+        placeholder: step == "code" ? "Код" : "Пароль";
+        secret: step == "password";
+        accepted(v) => { if (!root.busy && v != "") { root.submit(v); } }
+    }
+    if error != "": Text {
+        text: error;
+        color: Theme.bad;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    Button {
+        label: !busy ? "Продолжить" : online ? "Проверяем…" : "Ждём соединения…";
+        enabled: !busy && field.value != "";
+        clicked => { root.submit(field.value); }
+    }
+    if step == "code" && Phone.resend != "" && !busy: LinkText {
+        text: Phone.resend;
+        clicked => { Phone.resend-code(); }
+    }
+    if step == "code" && !busy: LinkText {
+        text: "Изменить номер";
+        clicked => { root.change-number(); }
+    }
+}
+
+component CountryPicker inherits Rectangle {
+    callback close();
+    background: #00000066;
+    // Clicks outside the card close the picker.
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        width: 380px;
+        height: min(560px, root.height - 40px);
+        border-radius: 16px;
+        background: Theme.win;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #0000003a;
+        // Swallows clicks so they do not reach the backdrop.
+        TouchArea { }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                Text {
+                    text: "Выберите страну";
+                    font-size: 18px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                LinkText {
+                    text: "Закрыть";
+                    vertical-alignment: center;
+                    clicked => { root.close(); }
+                }
+            }
+            search := Field {
+                placeholder: "Поиск страны или кода";
+                edited(q) => { Phone.search(q); }
+                init => { self.focus-input(); }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for c in Phone.countries: Rectangle {
+                    height: 42px;
+                    border-radius: 8px;
+                    background: row-ta.has-hover ? Theme.sel : transparent;
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Phone.pick(c.iso);
+                            root.close();
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        // Keeps the codes clear of the overlay scrollbar.
+                        padding-right: 24px;
+                        spacing: 12px;
+                        FlagImage { source: c.flag; }
+                        Text {
+                            text: c.name;
+                            color: Theme.text;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: "+" + c.code;
+                            color: Theme.muted;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component LoginView inherits Rectangle {
     in property <string> step;
     in property <string> error;
     in property <bool> busy;
+    in property <bool> online;
     in property <string> hint;
     in property <string> route-line;
     callback submit(string);
+    callback change-number();
+    property <bool> picking;
     background: Theme.wall;
 
     Rectangle {
-        width: 380px;
+        width: 400px;
         height: card.preferred-height;
         border-radius: 16px;
         background: Theme.win;
@@ -178,8 +492,8 @@ component LoginView inherits Rectangle {
                 horizontal-alignment: center;
             }
             Text {
-                text: step == "phone" ? "Номер телефона в международном формате, например +7 900 000-00-00"
-                    : step == "code" ? "Мы отправили код в Telegram на другом устройстве или по SMS"
+                text: step == "phone" ? "Выберите страну и введите номер телефона."
+                    : step == "code" ? (hint == "" ? "Мы отправили код в Telegram на другом устройстве или по SMS" : hint)
                     : step == "password" ? (hint == "" ? "На аккаунте включена двухэтапная проверка" : "Подсказка: " + hint)
                     : "Соединяемся с Telegram через встроенный транспорт";
                 wrap: word-wrap;
@@ -187,24 +501,23 @@ component LoginView inherits Rectangle {
                 color: Theme.muted;
                 horizontal-alignment: center;
             }
-            if step == "phone" || step == "code" || step == "password": VerticalLayout {
-                spacing: 14px;
-                field := Field {
-                    placeholder: step == "phone" ? "+7 900 000-00-00" : step == "code" ? "Код" : "Пароль";
-                    secret: step == "password";
-                    accepted(v) => { if (!root.busy && v != "") { root.submit(v); } }
+            if step == "phone": PhoneEntry {
+                busy: root.busy;
+                online: root.online;
+                error: root.error;
+                submit(v) => { root.submit(v); }
+                open-picker => {
+                    Phone.search("");
+                    root.picking = true;
                 }
-                if error != "": Text {
-                    text: error;
-                    color: Theme.bad;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                Button {
-                    label: busy ? "Проверяем…" : "Продолжить";
-                    enabled: !busy && field.value != "";
-                    clicked => { root.submit(field.value); }
-                }
+            }
+            if step == "code" || step == "password": SecretEntry {
+                step: root.step;
+                busy: root.busy;
+                online: root.online;
+                error: root.error;
+                submit(v) => { root.submit(v); }
+                change-number => { root.change-number(); }
             }
             Text {
                 text: route-line;
@@ -214,6 +527,9 @@ component LoginView inherits Rectangle {
                 horizontal-alignment: center;
             }
         }
+    }
+    if picking: CountryPicker {
+        close => { root.picking = false; }
     }
 }
 
@@ -572,6 +888,7 @@ export component AppWindow inherits Window {
     callback restart-for-update();
 
     callback submit-login(string, string);
+    callback change-number();
     callback open-chat(string);
     callback send(string);
 
@@ -584,9 +901,11 @@ export component AppWindow inherits Window {
                 step: screen;
                 error: root.login-error;
                 busy: root.login-busy;
+                online: root.conn-level == 0;
                 hint: root.password-hint;
                 route-line: "маршрут: " + root.route + " · " + root.conn-state;
                 submit(v) => { root.submit-login(root.screen, v); }
+                change-number => { root.change-number(); }
             }
             if screen == "fatal": Rectangle {
                 background: Theme.win;

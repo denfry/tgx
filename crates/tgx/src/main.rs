@@ -3,8 +3,10 @@
 
 mod core;
 mod model;
+mod phone;
 mod updater;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,12 +38,33 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let tx = tx.clone();
         app.on_submit_login(move |step, value| {
+            let value = if step == "phone" {
+                format!("+{}", phone::digits(&value))
+            } else {
+                value.into()
+            };
             let _ = tx.send(Cmd::Login {
                 step: step.into(),
-                value: value.into(),
+                value,
             });
         });
     }
+    {
+        let tx = tx.clone();
+        app.global::<Phone>().on_resend_code(move || {
+            let _ = tx.send(Cmd::ResendCode);
+        });
+    }
+    // Going back from the code screen is local: TDLib accepts a new phone
+    // number while it waits for the code.
+    let weak = app.as_weak();
+    app.on_change_number(move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_login_error(SharedString::new());
+            app.set_screen("phone".into());
+        }
+    });
+    wire_phone(&app);
     {
         let tx = tx.clone();
         app.on_open_chat(move |key| {
@@ -175,6 +198,120 @@ fn start_updater(app: &AppWindow) {
         });
 }
 
+/// Phone entry: Rust owns code matching and number formatting (phone.rs);
+/// the Slint fields only display what is set here.
+fn wire_phone(app: &AppWindow) {
+    #[derive(Default)]
+    struct State {
+        /// Formatted number as last set, to tell a deleted separator apart.
+        number: String,
+        /// Country picked from the list, kept while its code stays typed in
+        /// (US vs Canada share +1).
+        picked: Option<&'static phone::Country>,
+    }
+    let state = Rc::new(std::cell::RefCell::new(State::default()));
+    let p = app.global::<Phone>();
+
+    // Flags are decoded once and shared; the list is rebuilt on every search.
+    let flags: Rc<std::cell::RefCell<HashMap<&'static str, slint::Image>>> = Rc::default();
+    let flag = move |iso: &'static str| -> slint::Image {
+        flags
+            .borrow_mut()
+            .entry(iso)
+            .or_insert_with(|| {
+                phone::flag_svg(iso)
+                    .and_then(|svg| slint::Image::load_from_svg_data(svg).ok())
+                    .unwrap_or_default()
+            })
+            .clone()
+    };
+
+    let countries = Rc::new(VecModel::<CountryRow>::default());
+    p.set_countries(ModelRc::from(countries.clone()));
+    p.set_flag(flag("RU"));
+    let list_flag = flag.clone();
+    p.on_search(move |q| {
+        let rows: Vec<CountryRow> = phone::search(&q)
+            .into_iter()
+            .map(|c| CountryRow {
+                iso: c.iso.into(),
+                name: c.name.into(),
+                code: c.code.into(),
+                flag: list_flag(c.iso),
+            })
+            .collect();
+        countries.set_vec(rows);
+    });
+    p.invoke_search(SharedString::new());
+
+    // Sets the code and national digits, then refreshes country and format.
+    let update = {
+        let weak = app.as_weak();
+        let state = state.clone();
+        move |code: &str, national: &str, focus: bool| {
+            let Some(app) = weak.upgrade() else { return };
+            let p = app.global::<Phone>();
+            let mut st = state.borrow_mut();
+            if st.picked.is_some_and(|c| c.code != code) {
+                st.picked = None;
+            }
+            let country = match st.picked {
+                Some(c) if code != "7" => Some(c),
+                _ => phone::country_for(code, national),
+            };
+            let pattern = country.map_or("", |c| c.pattern);
+            let number = phone::format_national(pattern, national);
+            p.set_code(code.into());
+            p.set_number(number.as_str().into());
+            p.set_country(country.map_or("", |c| c.name).into());
+            if let Some(c) = country {
+                p.set_flag(flag(c.iso));
+            }
+            p.set_placeholder(phone::placeholder(pattern).into());
+            st.number = number;
+            if focus {
+                p.set_focus_number(p.get_focus_number() + 1);
+            }
+        }
+    };
+
+    {
+        let update = update.clone();
+        let state = state.clone();
+        p.on_code_edited(move |text| {
+            let split = phone::split_code(&text);
+            let national = format!("{}{}", split.rest, phone::digits(&state.borrow().number));
+            update(&split.code, &national, split.complete);
+        });
+    }
+    {
+        let update = update.clone();
+        let state = state.clone();
+        let weak = app.as_weak();
+        p.on_number_edited(move |text| {
+            // A full international number pasted into the number field.
+            if text.trim_start().starts_with('+') {
+                let split = phone::split_code(&text);
+                update(&split.code, &split.rest, false);
+                return;
+            }
+            let Some(app) = weak.upgrade() else { return };
+            let code = app.global::<Phone>().get_code();
+            let national = phone::edited_national(&state.borrow().number, &text);
+            update(&code, &national, false);
+        });
+    }
+    {
+        let state = state.clone();
+        p.on_pick(move |iso| {
+            let Some(c) = phone::by_iso(&iso) else { return };
+            state.borrow_mut().picked = Some(c);
+            let national = phone::digits(&state.borrow().number);
+            update(c.code, &national, true);
+        });
+    }
+}
+
 fn apply(app: &AppWindow, msg: UiMsg) {
     match msg {
         UiMsg::Screen {
@@ -182,11 +319,13 @@ fn apply(app: &AppWindow, msg: UiMsg) {
             error,
             busy,
             hint,
+            resend,
         } => {
             app.set_screen(screen.into());
             app.set_login_error(error.into());
             app.set_login_busy(busy);
             app.set_password_hint(hint.into());
+            app.global::<Phone>().set_resend(resend.into());
         }
         UiMsg::Fatal(e) => {
             app.set_fatal_error(e.into());

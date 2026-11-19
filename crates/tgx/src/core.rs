@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use chrono::{Local, TimeZone};
 use tdlib_rs::enums::{
-    AuthorizationState, ChatList as TdChatList, ChatType, ConnectionState, LogStream,
+    AuthenticationCodeType, AuthorizationState, ChatList as TdChatList, ChatType, ConnectionState, LogStream,
     MessageContent, MessageSender, MessageSendingState, OptionValue, ProxyType, Update,
 };
 use tdlib_rs::functions as f;
@@ -40,6 +40,8 @@ pub struct Config {
 pub enum Cmd {
     /// `step` is the screen the value was entered on: phone | code | password.
     Login { step: String, value: String },
+    /// Ask Telegram to deliver the login code another way (SMS, call).
+    ResendCode,
     OpenChat(i64),
     Send(String),
     Quit(tokio::sync::oneshot::Sender<()>),
@@ -91,6 +93,8 @@ pub enum UiMsg {
         error: String,
         busy: bool,
         hint: String,
+        /// Label for "send the code another way", empty when not offered.
+        resend: String,
     },
     Fatal(String),
     Conn { state: &'static str, level: i32 },
@@ -116,6 +120,9 @@ struct Core {
     internal: mpsc::UnboundedSender<Internal>,
     screen: &'static str,
     password_hint: String,
+    /// Where the login code went ("в Telegram на другом устройстве", ...).
+    code_info: String,
+    resend: String,
     my_id: i64,
     users: HashMap<i64, String>,
     chats: ChatList,
@@ -152,6 +159,8 @@ pub async fn run(cfg: Config, mut cmds: mpsc::UnboundedReceiver<Cmd>, ui: UiSink
         internal,
         screen: "loading",
         password_hint: String::new(),
+        code_info: String::new(),
+        resend: String::new(),
         my_id: 0,
         users: HashMap::new(),
         chats: ChatList::default(),
@@ -227,7 +236,11 @@ impl Core {
             screen,
             error,
             busy,
-            hint: self.password_hint.clone(),
+            hint: match screen {
+                "code" => self.code_info.clone(),
+                _ => self.password_hint.clone(),
+            },
+            resend: if screen == "code" { self.resend.clone() } else { String::new() },
         });
     }
 
@@ -250,7 +263,14 @@ impl Core {
                 if value.is_empty() {
                     return;
                 }
-                let screen = self.screen;
+                // The UI may go back from "code" to "phone" on its own
+                // ("Изменить номер"), so the busy screen follows the step.
+                let screen = match step.as_str() {
+                    "phone" => "phone",
+                    "code" => "code",
+                    "password" => "password",
+                    _ => return,
+                };
                 self.show_screen(screen, String::new(), true);
                 let tx = self.internal.clone();
                 tokio::spawn(async move {
@@ -261,6 +281,15 @@ impl Core {
                         _ => return,
                     };
                     if let Err(e) = r {
+                        let _ = tx.send(Internal::LoginFailed(login_error(&e)));
+                    }
+                });
+            }
+            Cmd::ResendCode => {
+                self.show_screen("code", String::new(), true);
+                let tx = self.internal.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = f::resend_authentication_code(None, id).await {
                         let _ = tx.send(Internal::LoginFailed(login_error(&e)));
                     }
                 });
@@ -520,7 +549,12 @@ impl Core {
         match state {
             AuthorizationState::WaitTdlibParameters => self.send_parameters(),
             AuthorizationState::WaitPhoneNumber => self.show_screen("phone", String::new(), false),
-            AuthorizationState::WaitCode(_) => self.show_screen("code", String::new(), false),
+            AuthorizationState::WaitCode(w) => {
+                let info = w.code_info;
+                self.code_info = code_sent_to(&info.r#type, &info.phone_number);
+                self.resend = info.next_type.as_ref().map(resend_label).unwrap_or_default();
+                self.show_screen("code", String::new(), false);
+            }
             AuthorizationState::WaitPassword(p) => {
                 self.password_hint = p.password_hint;
                 self.show_screen("password", String::new(), false);
@@ -801,6 +835,37 @@ pub fn content_text(c: &MessageContent) -> String {
         MessageContent::MessageLocation(_) => "Геопозиция".into(),
         MessageContent::MessageCall(_) => "Звонок".into(),
         _ => "Сообщение".into(),
+    }
+}
+
+/// Where the login code was sent, for the code screen.
+fn code_sent_to(t: &AuthenticationCodeType, phone: &str) -> String {
+    let phone = if phone.starts_with('+') { phone.to_string() } else { format!("+{phone}") };
+    match t {
+        AuthenticationCodeType::TelegramMessage(_) => {
+            format!("Мы отправили код в Telegram на другом вашем устройстве ({phone}).")
+        }
+        AuthenticationCodeType::Sms(_)
+        | AuthenticationCodeType::SmsWord(_)
+        | AuthenticationCodeType::SmsPhrase(_) => format!("Мы отправили код по SMS на {phone}."),
+        AuthenticationCodeType::Call(_) => format!("Вам позвонят на {phone} и продиктуют код."),
+        AuthenticationCodeType::FlashCall(_) | AuthenticationCodeType::MissedCall(_) => {
+            format!("На {phone} поступит звонок: код — последние цифры номера звонящего.")
+        }
+        AuthenticationCodeType::Fragment(_) => "Код отправлен в Fragment (fragment.com).".into(),
+        _ => format!("Мы отправили код на {phone}."),
+    }
+}
+
+fn resend_label(t: &AuthenticationCodeType) -> String {
+    match t {
+        AuthenticationCodeType::Sms(_)
+        | AuthenticationCodeType::SmsWord(_)
+        | AuthenticationCodeType::SmsPhrase(_) => "Отправить код по SMS".into(),
+        AuthenticationCodeType::Call(_)
+        | AuthenticationCodeType::FlashCall(_)
+        | AuthenticationCodeType::MissedCall(_) => "Получить код звонком".into(),
+        _ => "Отправить код ещё раз".into(),
     }
 }
 

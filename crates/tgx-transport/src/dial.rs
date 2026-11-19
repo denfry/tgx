@@ -72,15 +72,38 @@ impl WssDialer {
     }
 }
 
+impl WssDialer {
+    /// Sockets to try for one hostname: the pinned IP first, then whatever
+    /// system DNS returns. Pinned IPs go stale (Telegram moves kws hosts), and
+    /// DNS answers are safe to use because TLS still verifies the kws name.
+    async fn candidates(&self, t: DcTarget, domain: &str) -> Vec<SocketAddr> {
+        let mut out: Vec<SocketAddr> = Vec::new();
+        if let Some(ip) = self.routes.lookup(t) {
+            out.push(SocketAddr::new(ip, 443));
+        }
+        let resolved = timeout(DNS_TIMEOUT, tokio::net::lookup_host((domain, 443))).await;
+        if let Ok(Ok(addrs)) = resolved {
+            for a in addrs.filter(SocketAddr::is_ipv4) {
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+        }
+        out
+    }
+}
+
+const DNS_TIMEOUT: Duration = Duration::from_secs(4);
+
 impl Dialer for WssDialer {
     async fn dial(&self, t: DcTarget) -> Result<WsConn, DialError> {
-        let ip = self.routes.lookup(t).ok_or(DialError::NoRoute(t))?;
-        let addr = SocketAddr::new(ip, 443);
         let mut last = DialError::NoRoute(t);
         for domain in ws_domains(t) {
-            match self.dial_domain(addr, &domain, ws_path(t)).await {
-                Ok(ws) => return Ok(ws),
-                Err(e) => last = e,
+            for addr in self.candidates(t, &domain).await {
+                match self.dial_domain(addr, &domain, ws_path(t)).await {
+                    Ok(ws) => return Ok(ws),
+                    Err(e) => last = e,
+                }
             }
         }
         Err(last)

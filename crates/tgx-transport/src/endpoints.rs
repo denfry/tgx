@@ -49,17 +49,18 @@ pub struct WsRoutes {
 }
 
 impl Default for WsRoutes {
-    /// DC 2/4 use the shared web IP (upstream default); DC 1/3/5 use their own
-    /// IPs, which the spike probe and a `pingProxy` through the relay confirmed.
+    /// DC 2/4 use the shared web IP (upstream default). DC 1/3/5 use the hosts
+    /// their kws names resolved to on 2026-11-19 (the 2026-11 spike IPs had
+    /// stopped answering TLS). The dialer falls back to DNS when these go stale.
     fn default() -> Self {
         let web = IpAddr::V4(Ipv4Addr::new(149, 154, 167, 220));
         WsRoutes {
             ip: HashMap::from([
-                (1, IpAddr::V4(Ipv4Addr::new(149, 154, 175, 50))),
+                (1, IpAddr::V4(Ipv4Addr::new(149, 154, 174, 100))),
                 (2, web),
-                (3, IpAddr::V4(Ipv4Addr::new(149, 154, 175, 100))),
+                (3, IpAddr::V4(Ipv4Addr::new(149, 154, 174, 100))),
                 (4, web),
-                (5, IpAddr::V4(Ipv4Addr::new(149, 154, 171, 5))),
+                (5, IpAddr::V4(Ipv4Addr::new(149, 154, 170, 100))),
             ]),
         }
     }
@@ -119,11 +120,11 @@ mod tests {
     fn default_routes_cover_all_production_dcs() {
         let r = WsRoutes::default();
         let expect = [
-            (1, "149.154.175.50"),
+            (1, "149.154.174.100"),
             (2, "149.154.167.220"),
-            (3, "149.154.175.100"),
+            (3, "149.154.174.100"),
             (4, "149.154.167.220"),
-            (5, "149.154.171.5"),
+            (5, "149.154.170.100"),
         ];
         for (dc, ip) in expect {
             let ip: IpAddr = ip.parse().unwrap();
