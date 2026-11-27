@@ -5,10 +5,23 @@ fn main() {
     tdlib_rs::build::build(None);
     slint_build::compile("ui/app.slint").expect("compile ui/app.slint");
     embed_flags();
+    embed_icon();
     // api_id/api_hash are baked in at build time when set (release CI); a dev
     // build falls back to the same variables at run time.
     println!("cargo:rerun-if-env-changed=TGX_API_ID");
     println!("cargo:rerun-if-env-changed=TGX_API_HASH");
+}
+
+/// Puts the app icon into tgx.exe (Explorer, taskbar, shortcuts).
+fn embed_icon() {
+    println!("cargo:rerun-if-changed=assets/tgx.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/tgx.ico");
+        res.set("FileDescription", "tgx");
+        res.set("ProductName", "tgx");
+        res.compile().expect("embed the Windows icon");
+    }
 }
 
 /// Generates `flag_svg(iso)` over assets/flags/*.svg (flag-icons, MIT).

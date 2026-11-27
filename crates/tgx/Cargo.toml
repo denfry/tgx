@@ -20,4 +20,5 @@ zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 slint-build = "1.18.1"
+winresource = "0.1.19"
 tdlib-rs = { version = "1.4.0", features = ["download-tdlib"] }
